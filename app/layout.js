@@ -44,7 +44,7 @@ export const metadata = {
     google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || "google6dfd75c23da0a8f2",
     other: {
       "msvalidate.01": process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION || "",
-      "cmp-verification": "cmp-verify-55d641017a25414aae91292766321d4e",
+      "cmp-verification": "cmp-verify-686ddb17f9d642dba9ebd5096f3e3006",
     },
   },
 };
