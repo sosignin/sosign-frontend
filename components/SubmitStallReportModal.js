@@ -80,6 +80,7 @@ export default function SubmitStallReportModal({
   const [fetchingData, setFetchingData] = useState(true);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [submittedReport, setSubmittedReport] = useState(null);
   const [isRecording, setIsRecording] = useState(false);
 
   const miniMapRef = useRef(null);
@@ -667,6 +668,7 @@ export default function SubmitStallReportModal({
     setImageFiles([]);
     setError("");
     setSuccess("");
+    setSubmittedReport(null);
     setSchoolSearchQuery("");
     setIsSearchFocused(false);
     setCustomSchool(null);
@@ -685,7 +687,11 @@ export default function SubmitStallReportModal({
   };
 
   const handleClose = () => {
+    const wasSubmitted = Boolean(submittedReport);
     resetForm();
+    if (wasSubmitted && onSuccess) {
+      onSuccess();
+    }
     onClose();
   };
 
@@ -767,14 +773,17 @@ export default function SubmitStallReportModal({
       const data = await res.json();
 
       if (res.ok) {
-        setSuccess(
-          "Grievance submitted successfully! Verification notice generated."
-        );
-        resetForm();
-        setTimeout(() => {
-          if (onSuccess) onSuccess();
-          onClose();
-        }, 1800);
+        const successMsg =
+          data.message ||
+          "Your stall report request has been submitted successfully! It will be visible once approved by admin.";
+        setSuccess(successMsg);
+        setSubmittedReport({
+          grievanceId: data.report?.grievanceId || "",
+          shopName,
+          schoolName: currentSchool?.name || "Target School",
+          city: selectedCity,
+          message: successMsg,
+        });
       } else {
         setError(data.message || "Failed to submit grievance.");
       }
@@ -814,6 +823,58 @@ export default function SubmitStallReportModal({
           </button>
         </div>
 
+        {/* Submitted Confirmation Screen */}
+        {submittedReport ? (
+          <div className="py-4 text-center space-y-4 animate-in fade-in duration-200">
+            <div className="w-16 h-16 mx-auto rounded-full bg-emerald-100 border-4 border-emerald-50 flex items-center justify-center text-emerald-600 shadow-sm">
+              <FaCheckCircle className="text-3xl" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h4 className="text-lg font-extrabold text-gray-900">
+                Request Submitted Successfully!
+              </h4>
+              <p className="text-xs text-gray-600 max-w-md mx-auto leading-relaxed">
+                {submittedReport.message}
+              </p>
+            </div>
+
+            <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-2xl p-4 text-left space-y-2 text-xs">
+              {submittedReport.grievanceId && (
+                <div className="flex items-center justify-between border-b border-emerald-200/60 pb-2">
+                  <span className="text-gray-500 font-medium">Reference ID:</span>
+                  <span className="font-mono font-extrabold text-emerald-800 bg-white px-2 py-0.5 rounded-lg border border-emerald-200">
+                    {submittedReport.grievanceId}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between border-b border-emerald-200/60 pb-2">
+                <span className="text-gray-500 font-medium">Reported Stall:</span>
+                <span className="font-bold text-gray-900">{submittedReport.shopName}</span>
+              </div>
+              <div className="flex items-center justify-between border-b border-emerald-200/60 pb-2">
+                <span className="text-gray-500 font-medium">Target School:</span>
+                <span className="font-bold text-gray-900">{submittedReport.schoolName}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-gray-500 font-medium">Status:</span>
+                <span className="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full text-[11px]">
+                  Pending Admin Review
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleClose}
+              className="w-full py-2.5 bg-gradient-to-r from-[#F43676] to-[#e02a60] hover:from-[#e02a60] text-white font-extrabold text-xs rounded-xl shadow-md shadow-pink-500/20 flex items-center justify-center gap-2 cursor-pointer transition-all"
+            >
+              <FaCheckCircle className="text-xs" />
+              <span>Done</span>
+            </button>
+          </div>
+        ) : (
+          <>
         {/* Stepper (Location -> Describe -> Review) */}
         <div className="flex items-center justify-between px-2 pt-1 border-b border-pink-100 pb-3">
           <div className="flex items-center gap-2">
@@ -1478,6 +1539,8 @@ export default function SubmitStallReportModal({
               </button>
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

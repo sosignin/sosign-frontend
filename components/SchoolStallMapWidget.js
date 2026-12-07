@@ -1591,7 +1591,7 @@ export default function SchoolStallMapWidget({
                   <button
                     type="button"
                     onClick={() => {
-                      if (!hasSigned) {
+                      if (!canReport) {
                         if (onScrollToSign) {
                           onScrollToSign();
                         } else {
