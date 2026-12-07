@@ -724,18 +724,49 @@ export default function SchoolStallMapWidget({
               ${isRestoredSafe ? '✅ Safe School Zone: Stalls Removed & Buffer Cleared' : 'Strict 50m Buffer Zone Active'}
             </div>
             ${historySnippet}
-            ${isRestoredSafe && schoolResolvedReports[0] ? `
-              <div style="margin-top:6px;">
+            <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">
+              <button id="report-stall-school-btn-${school._id}" style="width:100%; padding:6px 10px; background:linear-gradient(90deg,#F43676,#e02a60); color:white; border:none; border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:5px;">
+                🏪 Report Stall Near This School
+              </button>
+              ${isRestoredSafe && schoolResolvedReports[0] ? `
                 <button id="view-school-res-btn-${school._id}" style="width:100%; padding:5px 8px; background:#059669; color:white; border:none; border-radius:6px; font-size:10px; font-weight:700; cursor:pointer;">
                   🛡️ View Removal Photos &amp; Audit Details &rarr;
                 </button>
-              </div>
-            ` : ''}
+              ` : ''}
+            </div>
           </div>
         `;
 
         const infoWindow = new window.google.maps.InfoWindow({
           content: popupContent,
+        });
+
+        window.google.maps.event.addListener(infoWindow, "domready", () => {
+          const reportBtn = document.getElementById(`report-stall-school-btn-${school._id}`);
+          if (reportBtn) {
+            reportBtn.onclick = () => {
+              infoWindow.close();
+              const prefill = {
+                city: school.city || selectedCity || "Mumbai",
+                school,
+                schoolId: school._id,
+                latitude: lat,
+                longitude: lng,
+              };
+              if (onOpenReportModal) {
+                onOpenReportModal(prefill);
+              } else {
+                setInternalReportPrefill(prefill);
+                setIsInternalReportModalOpen(true);
+              }
+            };
+          }
+          if (isRestoredSafe && schoolResolvedReports[0]) {
+            const sBtn = document.getElementById(`view-school-res-btn-${school._id}`);
+            if (sBtn) {
+              sBtn.onclick = () => setSelectedReportModal({ ...schoolResolvedReports[0], isResolvedModal: true });
+            }
+          }
         });
 
         schoolMarker.addListener("click", () => {
@@ -745,13 +776,6 @@ export default function SchoolStallMapWidget({
           zoomToSchool(school);
           if (hasViolation) {
             setSelectedReportModal(schoolReports[0]);
-          } else if (isRestoredSafe && schoolResolvedReports[0]) {
-            setTimeout(() => {
-              const sBtn = document.getElementById(`view-school-res-btn-${school._id}`);
-              if (sBtn) {
-                sBtn.onclick = () => setSelectedReportModal({ ...schoolResolvedReports[0], isResolvedModal: true });
-              }
-            }, 100);
           }
         });
 
@@ -1930,6 +1954,33 @@ export default function SchoolStallMapWidget({
                           ))}
                         </div>
                       )}
+
+                      {/* Compact Report Stall Button on each School Card */}
+                      <div className="mt-2 pt-2 border-t border-gray-100 flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const prefill = {
+                              city: school.city || selectedCity || "Mumbai",
+                              school,
+                              schoolId: school._id,
+                              latitude: school.location?.coordinates?.[1],
+                              longitude: school.location?.coordinates?.[0],
+                            };
+                            if (onOpenReportModal) {
+                              onOpenReportModal(prefill);
+                            } else {
+                              setInternalReportPrefill(prefill);
+                              setIsInternalReportModalOpen(true);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-pink-50 hover:bg-[#F43676] text-[#F43676] hover:text-white border border-pink-200 text-[10px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <FaStore className="text-[9px]" />
+                          <span>Report Stall</span>
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

@@ -458,6 +458,14 @@ export default function UserGrievancesDashboard({
                             </span>
                           </>
                         )}
+                        {item.ownerPhone && (
+                          <>
+                            <span className="text-gray-300">•</span>
+                            <span className="text-gray-600 font-semibold">
+                              Owner Phone: {item.ownerPhone}
+                            </span>
+                          </>
+                        )}
                       </p>
                     </div>
 
@@ -488,7 +496,7 @@ export default function UserGrievancesDashboard({
                             : "bg-slate-200 text-slate-700"
                         }`}
                       >
-                        {isInside50m ? "COTPA Violation" : "Zone Review"}
+                        {isInside50m ? "50m Violation" : "Zone Review"}
                       </span>
                     </div>
 

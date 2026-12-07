@@ -70,6 +70,7 @@ export default function SubmitStallReportModal({
   const [mapApiLoaded, setMapApiLoaded] = useState(false);
 
   const [shopName, setShopName] = useState(initialData?.shopName || "");
+  const [ownerPhone, setOwnerPhone] = useState(initialData?.ownerPhone || "");
   const [description, setDescription] = useState("");
   const [latitude, setLatitude] = useState(initialData?.latitude ? String(initialData.latitude) : "");
   const [longitude, setLongitude] = useState(initialData?.longitude ? String(initialData.longitude) : "");
@@ -79,9 +80,15 @@ export default function SubmitStallReportModal({
   const [gpsLoading, setGpsLoading] = useState(false);
   const [fetchingData, setFetchingData] = useState(true);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState({});
   const [success, setSuccess] = useState("");
   const [submittedReport, setSubmittedReport] = useState(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [isMiniStreetView, setIsMiniStreetView] = useState(false);
+  const [miniMapType, setMiniMapType] = useState("roadmap"); // 'roadmap' | 'hybrid'
+  const [svLoading, setSvLoading] = useState(false);
+  const [svMessage, setSvMessage] = useState("");
+  const [miniStreetViewPin, setMiniStreetViewPin] = useState(null);
 
   const miniMapRef = useRef(null);
   const miniMapInstanceRef = useRef(null);
@@ -92,6 +99,7 @@ export default function SubmitStallReportModal({
   const autocompleteRef = useRef(null);
   const searchDropdownRef = useRef(null);
   const recognitionRef = useRef(null);
+  const voiceBaseTextRef = useRef("");
 
   const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
   const GOOGLE_MAPS_API_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || "";
@@ -144,6 +152,7 @@ export default function SubmitStallReportModal({
       if (initialData.villageTown) setVillageTown(initialData.villageTown);
       if (initialData.landmark) setLandmark(initialData.landmark);
       if (initialData.shopName) setShopName(initialData.shopName);
+      if (initialData.ownerPhone) setOwnerPhone(initialData.ownerPhone);
       if (initialData.latitude) setLatitude(String(initialData.latitude));
       if (initialData.longitude) setLongitude(String(initialData.longitude));
       if (initialData.description) setDescription(initialData.description);
@@ -198,15 +207,21 @@ export default function SubmitStallReportModal({
         );
         if (res.ok) {
           const data = await res.json();
-          setSchools(data.schools || []);
-          if (data.schools && data.schools.length > 0) {
-            setSelectedSchoolId(data.schools[0]._id);
-            if (!latitude && !longitude && data.schools[0].location?.coordinates) {
-              setLongitude(String(data.schools[0].location.coordinates[0]));
-              setLatitude(String(data.schools[0].location.coordinates[1]));
+          const fetchedSchools = data.schools || [];
+          setSchools(fetchedSchools);
+          if (fetchedSchools.length > 0) {
+            const preferredId = initialData?.school?._id || selectedSchoolId;
+            const matchedSchool = preferredId
+              ? fetchedSchools.find((s) => String(s._id) === String(preferredId))
+              : null;
+            const targetSchool = matchedSchool || fetchedSchools[0];
+            setSelectedSchoolId(targetSchool._id);
+            if (targetSchool.location?.coordinates && (!matchedSchool || (!latitude && !longitude))) {
+              setLongitude(String(targetSchool.location.coordinates[0]));
+              setLatitude(String(targetSchool.location.coordinates[1]));
             }
           } else {
-            setSelectedSchoolId("");
+            setSelectedSchoolId(initialData?.school?._id || "");
           }
         }
       } catch (err) {
@@ -219,12 +234,12 @@ export default function SubmitStallReportModal({
 
   const handleSchoolChange = (schoolId) => {
     setSelectedSchoolId(schoolId);
-    const chosen = schools.find((s) => s._id === schoolId);
+    setCustomSchool(null);
+    setFieldErrors((prev) => ({ ...prev, selectedSchoolId: "" }));
+    const chosen = schools.find((s) => String(s._id) === String(schoolId));
     if (chosen && chosen.location?.coordinates) {
-      if (!latitude || !longitude) {
-        setLongitude(String(chosen.location.coordinates[0]));
-        setLatitude(String(chosen.location.coordinates[1]));
-      }
+      setLongitude(String(chosen.location.coordinates[0]));
+      setLatitude(String(chosen.location.coordinates[1]));
     }
   };
 
@@ -437,9 +452,29 @@ export default function SubmitStallReportModal({
     }
   }, [isOpen, step, mapApiLoaded]);
 
-  // Mini-map initialization & sync
+  // Mini-map initialization & sync (safely re-mounts when navigating back to Step 2)
   useEffect(() => {
-    if (!isOpen || step !== 2) return;
+    if (!isOpen || step !== 2) {
+      // Detach old map refs when Step 2 unmounts so returning to Step 2 always re-renders cleanly
+      if (schoolMarkerRef.current) {
+        schoolMarkerRef.current.setMap(null);
+        schoolMarkerRef.current = null;
+      }
+      if (schoolCircleRef.current) {
+        schoolCircleRef.current.setMap(null);
+        schoolCircleRef.current = null;
+      }
+      if (miniMarkerRef.current) {
+        miniMarkerRef.current.setMap(null);
+        miniMarkerRef.current = null;
+      }
+      miniMapInstanceRef.current = null;
+      setIsMiniStreetView(false);
+      setSvLoading(false);
+      setSvMessage("");
+      setMiniStreetViewPin(null);
+      return;
+    }
 
     const initMiniMap = () => {
       if (typeof window === "undefined" || !window.google || !window.google.maps) {
@@ -454,16 +489,62 @@ export default function SubmitStallReportModal({
       const lngNum = parseFloat(longitude) || schoolLng || 72.8777;
       const center = { lat: latNum, lng: lngNum };
 
-      if (!miniMapInstanceRef.current) {
+      const attachedDiv = miniMapInstanceRef.current?.getDiv?.();
+      const needsFreshMap = !miniMapInstanceRef.current || attachedDiv !== miniMapRef.current;
+
+      if (needsFreshMap) {
+        if (schoolMarkerRef.current) {
+          schoolMarkerRef.current.setMap(null);
+          schoolMarkerRef.current = null;
+        }
+        if (schoolCircleRef.current) {
+          schoolCircleRef.current.setMap(null);
+          schoolCircleRef.current = null;
+        }
+        if (miniMarkerRef.current) {
+          miniMarkerRef.current.setMap(null);
+          miniMarkerRef.current = null;
+        }
+
         const map = new window.google.maps.Map(miniMapRef.current, {
           center,
           zoom: 18,
-          mapTypeId: "roadmap",
+          mapTypeId: miniMapType,
           disableDefaultUI: true,
           zoomControl: true,
+          zoomControlOptions: {
+            position: window.google.maps.ControlPosition.RIGHT_BOTTOM,
+          },
+          streetViewControl: true,
+          streetViewControlOptions: {
+            position: window.google.maps.ControlPosition.RIGHT_CENTER,
+          },
           gestureHandling: "greedy",
         });
         miniMapInstanceRef.current = map;
+
+        const sv = map.getStreetView();
+        if (sv) {
+          sv.setOptions({
+            disableDoubleClickZoom: true,
+            addressControl: false,
+            enableCloseButton: false,
+            fullscreenControl: false,
+          });
+          sv.addListener("visible_changed", () => {
+            const visible = sv.getVisible();
+            setIsMiniStreetView(visible);
+            if (!visible) {
+              setMiniStreetViewPin(null);
+            } else {
+              setTimeout(() => {
+                try {
+                  window.google.maps.event.trigger(sv, "resize");
+                } catch {}
+              }, 150);
+            }
+          });
+        }
 
         // Stall Marker
         const marker = new window.google.maps.Marker({
@@ -480,6 +561,7 @@ export default function SubmitStallReportModal({
           const newLng = e.latLng.lng().toFixed(6);
           setLatitude(newLat);
           setLongitude(newLng);
+          setFieldErrors((prev) => ({ ...prev, location: "" }));
         });
 
         map.addListener("click", (e) => {
@@ -487,6 +569,7 @@ export default function SubmitStallReportModal({
           const newLng = e.latLng.lng().toFixed(6);
           setLatitude(newLat);
           setLongitude(newLng);
+          setFieldErrors((prev) => ({ ...prev, location: "" }));
           marker.setPosition(e.latLng);
         });
 
@@ -524,7 +607,7 @@ export default function SubmitStallReportModal({
           });
         }
       } else {
-        // Map instance already created: synchronize markers
+        // Map instance already attached to current DOM node: synchronize markers
         if (schoolLat && schoolLng) {
           const schoolPos = { lat: schoolLat, lng: schoolLng };
           if (schoolMarkerRef.current) {
@@ -546,11 +629,204 @@ export default function SubmitStallReportModal({
       }
     };
 
-    const timer = setTimeout(initMiniMap, 200);
+    const timer = setTimeout(initMiniMap, 120);
     return () => clearTimeout(timer);
-  }, [isOpen, step, mapApiLoaded]);
+  }, [isOpen, step, mapApiLoaded, currentSchool?._id]);
 
-  // Voice recognition mic toggle
+  // Switch between 2D Road & Satellite inside the Step 2 Mini-Map
+  const switchMiniMapType = (nextType) => {
+    setMiniMapType(nextType);
+    setSvMessage("");
+    const map = miniMapInstanceRef.current;
+    if (!map) return;
+    if (isMiniStreetView) {
+      const sv = map.getStreetView();
+      if (sv) sv.setVisible(false);
+      setIsMiniStreetView(false);
+      setMiniStreetViewPin(null);
+    }
+    map.setMapTypeId(nextType);
+  };
+
+  // Toggle 360° Google Street View inside the Step 2 Mini-Map using StreetViewService (searches up to 1km radius)
+  const toggleMiniStreetView = () => {
+    const map = miniMapInstanceRef.current;
+    if (!map || !window.google || !window.google.maps) return;
+    const sv = map.getStreetView();
+    if (!sv) return;
+
+    setSvMessage("");
+
+    if (isMiniStreetView) {
+      sv.setVisible(false);
+      setIsMiniStreetView(false);
+      setMiniStreetViewPin(null);
+      return;
+    }
+
+    const targetLat = parseFloat(latitude) || currentSchool?.location?.coordinates?.[1] || 19.076;
+    const targetLng = parseFloat(longitude) || currentSchool?.location?.coordinates?.[0] || 72.8777;
+    const targetLatLng = new window.google.maps.LatLng(targetLat, targetLng);
+
+    const openPano = (data) => {
+      const panoLoc = data?.location?.latLng;
+      let heading = 165;
+      if (panoLoc && window.google.maps.geometry?.spherical) {
+        heading = window.google.maps.geometry.spherical.computeHeading(panoLoc, targetLatLng);
+      }
+      if (data?.location?.pano) {
+        sv.setPano(data.location.pano);
+      } else {
+        sv.setPosition(targetLatLng);
+      }
+      sv.setPov({ heading, pitch: 0 });
+      sv.setOptions({
+        disableDoubleClickZoom: true,
+        addressControl: false,
+        enableCloseButton: false,
+        fullscreenControl: false,
+      });
+      setIsMiniStreetView(true);
+      sv.setVisible(true);
+      setTimeout(() => {
+        try {
+          window.google.maps.event.trigger(sv, "resize");
+        } catch {}
+      }, 200);
+    };
+
+    if (!window.google.maps.StreetViewService) {
+      openPano(null);
+      return;
+    }
+
+    setSvLoading(true);
+    const svService = new window.google.maps.StreetViewService();
+    svService.getPanorama(
+      {
+        location: targetLatLng,
+        radius: 250,
+        preference: window.google.maps.StreetViewPreference.NEAREST,
+      },
+      (data, status) => {
+        if (status === window.google.maps.StreetViewStatus.OK && data) {
+          setSvLoading(false);
+          openPano(data);
+        } else {
+          // Retry with wider 1000m radius in case school campus is set back from the main road
+          svService.getPanorama(
+            {
+              location: targetLatLng,
+              radius: 1000,
+              preference: window.google.maps.StreetViewPreference.NEAREST,
+            },
+            (wideData, wideStatus) => {
+              setSvLoading(false);
+              if (wideStatus === window.google.maps.StreetViewStatus.OK && wideData) {
+                openPano(wideData);
+              } else {
+                setSvMessage(
+                  "360° Street View imagery is not available near this school yet. Try Satellite view or drag the red marker."
+                );
+              }
+            }
+          );
+        }
+      }
+    );
+  };
+
+  // Apply pinned 360° coordinates to the stall location & return to 2D map view
+  const applyMiniStreetViewCoords = (pinLat, pinLng) => {
+    const latStr = Number(pinLat).toFixed(6);
+    const lngStr = Number(pinLng).toFixed(6);
+    setLatitude(latStr);
+    setLongitude(lngStr);
+    setFieldErrors((prev) => ({ ...prev, location: "" }));
+
+    const map = miniMapInstanceRef.current;
+    if (map && window.google) {
+      const pos = new window.google.maps.LatLng(parseFloat(latStr), parseFloat(lngStr));
+      if (miniMarkerRef.current) {
+        miniMarkerRef.current.setPosition(pos);
+      }
+      map.panTo(pos);
+      map.setZoom(18);
+      const sv = map.getStreetView();
+      if (sv) sv.setVisible(false);
+    }
+    setIsMiniStreetView(false);
+    setMiniStreetViewPin(null);
+  };
+
+  const handlePinCurrent360Spot = () => {
+    const sv = miniMapInstanceRef.current?.getStreetView();
+    const pos = sv?.getPosition();
+    if (!pos) return;
+    const pov = sv?.getPov() || { heading: 0 };
+    const camLat = pos.lat();
+    const camLng = pos.lng();
+    const headingRad = ((pov.heading || 0) * Math.PI) / 180;
+    const dMeters = 10;
+    const R = 6378137;
+    const dLat = ((dMeters * Math.cos(headingRad)) / R) * (180 / Math.PI);
+    const dLng = ((dMeters * Math.sin(headingRad)) / (R * Math.cos((camLat * Math.PI) / 180))) * (180 / Math.PI);
+    applyMiniStreetViewCoords(camLat + dLat, camLng + dLng);
+  };
+
+  // Double-click anywhere in 360° Street View in the modal mini-map to drop a pin
+  useEffect(() => {
+    const container = miniMapRef.current;
+    if (!container || !isMiniStreetView || step !== 2) return;
+
+    const handleDblClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = container.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const clickY = e.clientY - rect.top;
+
+      const sv = miniMapInstanceRef.current?.getStreetView();
+      const pos = sv?.getPosition();
+      const pov = sv?.getPov() || { heading: 0, pitch: 0, zoom: 1 };
+      const camLat = pos ? pos.lat() : parseFloat(latitude) || currentSchool?.location?.coordinates?.[1] || 19.076;
+      const camLng = pos ? pos.lng() : parseFloat(longitude) || currentSchool?.location?.coordinates?.[0] || 72.8777;
+
+      const zoom = sv?.getZoom() || 1;
+      const fov = 90 / Math.pow(2, Math.max(0, zoom - 1));
+      const relX = (clickX - rect.width / 2) / (rect.width / 2);
+      const clickHeading = (pov.heading + relX * (fov / 2) + 360) % 360;
+
+      const headingRad = (clickHeading * Math.PI) / 180;
+      const dMeters = 15;
+      const R = 6378137;
+      const dLat = ((dMeters * Math.cos(headingRad)) / R) * (180 / Math.PI);
+      const dLng = ((dMeters * Math.sin(headingRad)) / (R * Math.cos((camLat * Math.PI) / 180))) * (180 / Math.PI);
+      const pinLat = Number((camLat + dLat).toFixed(6));
+      const pinLng = Number((camLng + dLng).toFixed(6));
+
+      const sLat = currentSchool?.location?.coordinates?.[1];
+      const sLng = currentSchool?.location?.coordinates?.[0];
+      const dist = sLat && sLng ? calculateDistanceInMeters(sLat, sLng, pinLat, pinLng) : null;
+
+      setMiniStreetViewPin({
+        x: Math.min(Math.max(clickX, 90), Math.max(90, rect.width - 90)),
+        y: Math.min(Math.max(clickY, 90), Math.max(90, rect.height - 20)),
+        lat: pinLat,
+        lng: pinLng,
+        distance: dist,
+        isInside50m: dist !== null && dist <= 50,
+      });
+    };
+
+    container.addEventListener("dblclick", handleDblClick, true);
+    return () => {
+      container.removeEventListener("dblclick", handleDblClick, true);
+    };
+  }, [isMiniStreetView, step, latitude, longitude, currentSchool]);
+
+  // Voice recognition mic toggle (cleanly tracks base text so interim results never duplicate words)
   const handleToggleVoiceInput = () => {
     if (typeof window === "undefined") return;
     const SpeechRecognition =
@@ -563,13 +839,18 @@ export default function SubmitStallReportModal({
 
     if (isRecording) {
       if (recognitionRef.current) {
-        recognitionRef.current.stop();
+        try {
+          recognitionRef.current.stop();
+        } catch {}
       }
       setIsRecording(false);
       return;
     }
 
     try {
+      // Save existing text before starting this voice session
+      voiceBaseTextRef.current = description.trim();
+
       const recognition = new SpeechRecognition();
       recognition.lang = "en-IN"; // Supports English / Hindi / Marathi accents
       recognition.interimResults = true;
@@ -580,10 +861,23 @@ export default function SubmitStallReportModal({
       };
 
       recognition.onresult = (event) => {
-        const transcript = Array.from(event.results)
-          .map((result) => result[0].transcript)
-          .join("");
-        setDescription((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        let finalTranscript = "";
+        let interimTranscript = "";
+        for (let i = 0; i < event.results.length; i++) {
+          const piece = event.results[i][0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            finalTranscript += piece;
+          } else {
+            interimTranscript += piece;
+          }
+        }
+        const spoken = `${finalTranscript}${interimTranscript}`.trim();
+        const base = voiceBaseTextRef.current;
+        const combined = base && spoken ? `${base} ${spoken}` : spoken || base;
+        setDescription(combined);
+        if (combined.trim().length >= 10) {
+          setFieldErrors((prev) => ({ ...prev, description: "" }));
+        }
       };
 
       recognition.onerror = (event) => {
@@ -593,6 +887,7 @@ export default function SubmitStallReportModal({
 
       recognition.onend = () => {
         setIsRecording(false);
+        recognitionRef.current = null;
       };
 
       recognitionRef.current = recognition;
@@ -604,14 +899,29 @@ export default function SubmitStallReportModal({
   };
 
   const handleAddImages = (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     const remaining = 5 - imageFiles.length;
     if (remaining <= 0) {
       setError("Maximum 5 photos allowed.");
+      e.target.value = "";
       return;
     }
-    const newFiles = files.slice(0, remaining);
-    setImageFiles((prev) => [...prev, ...newFiles]);
+    const validFiles = [];
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) {
+        setError(`"${file.name}" is not a valid image file.`);
+        continue;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        setError(`"${file.name}" exceeds the 10MB size limit.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+    if (validFiles.length > 0) {
+      const newFiles = validFiles.slice(0, remaining);
+      setImageFiles((prev) => [...prev, ...newFiles]);
+    }
     e.target.value = "";
   };
 
@@ -658,6 +968,7 @@ export default function SubmitStallReportModal({
   const resetForm = () => {
     setStep(1);
     setShopName("");
+    setOwnerPhone("");
     setDescription("");
     setTaluka("");
     setVillageTown("");
@@ -667,8 +978,19 @@ export default function SubmitStallReportModal({
     setGoogleMapsUrl("");
     setImageFiles([]);
     setError("");
+    setFieldErrors({});
     setSuccess("");
     setSubmittedReport(null);
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    setIsRecording(false);
+    setIsMiniStreetView(false);
+    setMiniStreetViewPin(null);
+    voiceBaseTextRef.current = "";
     setSchoolSearchQuery("");
     setIsSearchFocused(false);
     setCustomSchool(null);
@@ -697,25 +1019,79 @@ export default function SubmitStallReportModal({
 
   const handleNext = () => {
     setError("");
+    const nextFieldErrors = {};
+
     if (step === 1) {
-      if (!selectedCity) {
-        setError("Please select a District.");
+      if (!selectedCity || !selectedCity.trim()) {
+        nextFieldErrors.selectedCity = "Please select a District.";
+      }
+      if (!selectedSchoolId && !customSchool) {
+        nextFieldErrors.selectedSchoolId =
+          schools.length > 0
+            ? "Please select the nearby Target School."
+            : "No mapped school found for this district. Please pick a district with a mapped school or request a missing school first.";
+      }
+
+      if (Object.keys(nextFieldErrors).length > 0) {
+        setFieldErrors(nextFieldErrors);
+        setError(Object.values(nextFieldErrors)[0]);
         return;
       }
-      if (!selectedSchoolId && schools.length > 0) {
-        setError("Please select the nearby School.");
-        return;
-      }
+
+      setFieldErrors({});
       setStep(2);
     } else if (step === 2) {
-      if (!shopName.trim()) {
-        setError("Please enter the Shop / Stall name.");
+      const trimmedShop = shopName.trim();
+      const trimmedDesc = description.trim();
+      const latNum = parseFloat(latitude);
+      const lngNum = parseFloat(longitude);
+
+      if (!trimmedShop) {
+        nextFieldErrors.shopName = "Please enter the Shop / Stall name.";
+      } else if (trimmedShop.length < 2) {
+        nextFieldErrors.shopName = "Shop / Stall name must be at least 2 characters.";
+      }
+
+      if (ownerPhone.trim()) {
+        const digitsOnly = ownerPhone.replace(/\D/g, "");
+        if (digitsOnly.length < 10 || digitsOnly.length > 15) {
+          nextFieldErrors.ownerPhone = "Please enter a valid 10-digit stall owner phone number (or leave blank).";
+        }
+      }
+
+      if (!trimmedDesc) {
+        nextFieldErrors.description = "Please describe your grievance before continuing.";
+      } else if (trimmedDesc.length < 10) {
+        nextFieldErrors.description = "Please provide a brief description (at least 10 characters).";
+      }
+
+      if (
+        !latitude ||
+        !longitude ||
+        isNaN(latNum) ||
+        isNaN(lngNum) ||
+        latNum < -90 ||
+        latNum > 90 ||
+        lngNum < -180 ||
+        lngNum > 180
+      ) {
+        nextFieldErrors.location = "Please pinpoint the stall location on the map or capture your GPS location.";
+      }
+
+      if (Object.keys(nextFieldErrors).length > 0) {
+        setFieldErrors(nextFieldErrors);
+        setError(Object.values(nextFieldErrors)[0]);
         return;
       }
-      if (!latitude || !longitude) {
-        setError("Please pinpoint the stall GPS coordinates or capture your location.");
-        return;
+
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        setIsRecording(false);
       }
+
+      setFieldErrors({});
       setStep(3);
     }
   };
@@ -725,8 +1101,17 @@ export default function SubmitStallReportModal({
     setError("");
     setSuccess("");
 
-    if (!selectedSchoolId || !shopName || !latitude || !longitude) {
-      setError("Please complete all required fields and coordinates.");
+    const latNum = parseFloat(latitude);
+    const lngNum = parseFloat(longitude);
+    if (
+      !selectedCity ||
+      (!selectedSchoolId && !customSchool) ||
+      shopName.trim().length < 2 ||
+      description.trim().length < 10 ||
+      isNaN(latNum) ||
+      isNaN(lngNum)
+    ) {
+      setError("Please complete all required fields (district, school, shop name, description, and valid GPS location).");
       return;
     }
 
@@ -755,6 +1140,9 @@ export default function SubmitStallReportModal({
         }
       }
       formData.append("shopName", shopName);
+      if (ownerPhone.trim()) {
+        formData.append("ownerPhone", ownerPhone.trim());
+      }
       formData.append("description", description);
       formData.append("latitude", parseFloat(latitude));
       formData.append("longitude", parseFloat(longitude));
@@ -985,8 +1373,15 @@ export default function SubmitStallReportModal({
                 </label>
                 <select
                   value={selectedCity}
-                  onChange={(e) => setSelectedCity(e.target.value)}
-                  className="w-full text-xs p-2.5 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-pink-200 focus:border-[#F43676] bg-white font-medium text-gray-900"
+                  onChange={(e) => {
+                    setSelectedCity(e.target.value);
+                    setFieldErrors((prev) => ({ ...prev, selectedCity: "", selectedSchoolId: "" }));
+                  }}
+                  className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white font-medium text-gray-900 ${
+                    fieldErrors.selectedCity
+                      ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
+                      : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
+                  }`}
                 >
                   {cities.map((c) => (
                     <option key={c} value={c}>
@@ -994,6 +1389,9 @@ export default function SubmitStallReportModal({
                     </option>
                   ))}
                 </select>
+                {fieldErrors.selectedCity && (
+                  <p className="text-[10px] text-rose-600 font-semibold mt-1">{fieldErrors.selectedCity}</p>
+                )}
               </div>
 
               <div>
@@ -1041,7 +1439,11 @@ export default function SubmitStallReportModal({
                   <select
                     value={selectedSchoolId}
                     onChange={(e) => handleSchoolChange(e.target.value)}
-                    className="w-full text-xs p-2.5 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-pink-200 focus:border-[#F43676] bg-white font-medium text-gray-900"
+                    className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white font-medium text-gray-900 ${
+                      fieldErrors.selectedSchoolId
+                        ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
+                        : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
+                    }`}
                   >
                     {filteredStep1Schools.map((s) => (
                       <option key={s._id} value={s._id}>
@@ -1050,6 +1452,9 @@ export default function SubmitStallReportModal({
                     ))}
                   </select>
                 </div>
+              )}
+              {fieldErrors.selectedSchoolId && (
+                <p className="text-[10px] text-rose-600 font-semibold mt-1">{fieldErrors.selectedSchoolId}</p>
               )}
             </div>
 
@@ -1070,7 +1475,7 @@ export default function SubmitStallReportModal({
 
               <div>
                 <label className="block text-xs font-bold text-gray-700 mb-1">
-                  Landmark *
+                  Landmark
                 </label>
                 <input
                   type="text"
@@ -1115,19 +1520,59 @@ export default function SubmitStallReportModal({
               </p>
             </div>
 
-            {/* Shop / Establishment Name */}
-            <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">
-                Shop / establishment name *
-              </label>
-              <input
-                type="text"
-                required
-                value={shopName}
-                onChange={(e) => setShopName(e.target.value)}
-                placeholder="e.g. Raju Fast Food / Gupta Pan Corner"
-                className="w-full text-xs p-2.5 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-pink-200 focus:border-[#F43676] bg-white text-gray-900 font-medium"
-              />
+            {/* Shop / Establishment Name & Owner Phone */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Shop / establishment name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={shopName}
+                  onChange={(e) => {
+                    setShopName(e.target.value);
+                    if (e.target.value.trim().length >= 2) {
+                      setFieldErrors((prev) => ({ ...prev, shopName: "" }));
+                    }
+                  }}
+                  placeholder="e.g. Raju Fast Food / Gupta Pan Corner"
+                  className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white text-gray-900 font-medium ${
+                    fieldErrors.shopName
+                      ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
+                      : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
+                  }`}
+                />
+                {fieldErrors.shopName && (
+                  <p className="text-[10px] text-rose-600 font-semibold mt-1">{fieldErrors.shopName}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Stall Owner Phone Number <span className="text-gray-400 font-normal">(optional)</span>
+                </label>
+                <input
+                  type="tel"
+                  value={ownerPhone}
+                  onChange={(e) => {
+                    setOwnerPhone(e.target.value);
+                    const digits = e.target.value.replace(/\D/g, "");
+                    if (!e.target.value.trim() || (digits.length >= 10 && digits.length <= 15)) {
+                      setFieldErrors((prev) => ({ ...prev, ownerPhone: "" }));
+                    }
+                  }}
+                  placeholder="e.g. 9876543210"
+                  className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white text-gray-900 font-medium ${
+                    fieldErrors.ownerPhone
+                      ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
+                      : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
+                  }`}
+                />
+                {fieldErrors.ownerPhone && (
+                  <p className="text-[10px] text-rose-600 font-semibold mt-1">{fieldErrors.ownerPhone}</p>
+                )}
+              </div>
             </div>
 
             {/* Guidance Callout Box (Pink & White Theme) */}
@@ -1164,10 +1609,22 @@ export default function SubmitStallReportModal({
               <textarea
                 rows={3}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  setDescription(e.target.value);
+                  if (e.target.value.trim().length >= 10) {
+                    setFieldErrors((prev) => ({ ...prev, description: "" }));
+                  }
+                }}
                 placeholder="Describe what items are being sold, how close to the school gate they are, and why it poses a health risk..."
-                className="w-full text-xs p-2.5 border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-pink-200 focus:border-[#F43676] bg-white text-gray-900 font-medium resize-none"
+                className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white text-gray-900 font-medium resize-none ${
+                  fieldErrors.description
+                    ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
+                    : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
+                }`}
               />
+              {fieldErrors.description && (
+                <p className="text-[10px] text-rose-600 font-semibold mt-1">{fieldErrors.description}</p>
+              )}
 
               {/* Speech mic button & live validation status */}
               <div className="flex items-center justify-between pt-1">
@@ -1184,9 +1641,13 @@ export default function SubmitStallReportModal({
                   <span>{isRecording ? "Listening... Tap to stop" : "🎙️ or speak"}</span>
                 </button>
 
-                {description.trim().length > 10 && (
+                {description.trim().length >= 10 ? (
                   <span className="text-[10px] font-bold text-emerald-600 flex items-center gap-1">
                     <FaCheckCircle className="text-[9px]" /> Looks good - you can continue
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-gray-400 font-medium">
+                    {description.trim().length}/10 chars min
                   </span>
                 )}
               </div>
@@ -1226,91 +1687,6 @@ export default function SubmitStallReportModal({
                 </div>
               </div>
 
-              {/* School Search Input Bar for Map */}
-              <div className="relative">
-                <div className="relative flex items-center">
-                  <div className="absolute left-3 text-pink-500 pointer-events-none text-xs">
-                    <FaSearch />
-                  </div>
-                  <input
-                    ref={mapSearchInputRef}
-                    type="text"
-                    value={schoolSearchQuery}
-                    onChange={(e) => {
-                      setSchoolSearchQuery(e.target.value);
-                      setIsSearchFocused(true);
-                    }}
-                    onFocus={() => setIsSearchFocused(true)}
-                    placeholder="Search school name to point on map (e.g. St. Xavier's, Podar)..."
-                    className="w-full text-xs pl-8 pr-8 py-2 border-2 border-pink-200 rounded-xl outline-none focus:border-[#F43676] focus:ring-2 focus:ring-pink-100 bg-white text-gray-900 placeholder:text-gray-400 font-medium shadow-2xs"
-                  />
-                  {schoolSearchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSchoolSearchQuery("");
-                        setIsSearchFocused(false);
-                      }}
-                      className="absolute right-2.5 text-gray-400 hover:text-gray-600 text-xs p-1"
-                    >
-                      <FaTimes />
-                    </button>
-                  )}
-                </div>
-
-                {/* Instant Suggestions Dropdown from Database */}
-                {isSearchFocused && (
-                  <div
-                    ref={searchDropdownRef}
-                    className="absolute left-0 right-0 top-full mt-1.5 bg-white border border-pink-200 rounded-2xl shadow-xl z-50 max-h-56 overflow-y-auto divide-y divide-pink-50"
-                  >
-                    <div className="p-2 bg-pink-50/70 text-[10px] font-bold text-pink-700 flex items-center justify-between">
-                      <span className="flex items-center gap-1">
-                        <FaSchool /> Registered Schools in {selectedCity}
-                      </span>
-                      <span className="text-gray-500 font-normal">
-                        {matchingSchoolsForMap.length} results
-                      </span>
-                    </div>
-
-                    {matchingSchoolsForMap.length === 0 ? (
-                      <div className="p-3 text-xs text-gray-500 text-center">
-                        No registered schools match &quot;{schoolSearchQuery}&quot;. You can also pick from Google Places suggestions!
-                      </div>
-                    ) : (
-                      matchingSchoolsForMap.map((sch) => {
-                        const isSelected = sch._id === selectedSchoolId;
-                        return (
-                          <button
-                            key={sch._id}
-                            type="button"
-                            onClick={() => handleSelectSchoolFromSearch(sch)}
-                            className={`w-full text-left p-2.5 text-xs hover:bg-pink-50/80 transition-colors flex items-center justify-between cursor-pointer ${
-                              isSelected ? "bg-pink-100/60 font-bold" : ""
-                            }`}
-                          >
-                            <div className="flex items-start gap-2 flex-1 pr-2">
-                              <span className="text-base shrink-0 mt-0.5">🏫</span>
-                              <div className="min-w-0">
-                                <p className="text-gray-900 font-bold truncate">
-                                  {sch.name}
-                                </p>
-                                <p className="text-[10px] text-gray-500 truncate">
-                                  {sch.address || sch.taluka || sch.city}
-                                </p>
-                              </div>
-                            </div>
-                            <span className="shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-pink-50 text-[#F43676] border border-pink-200">
-                              Point Map 🎯
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </div>
-
               {/* Active Target School Pill with 50m violation info */}
               {currentSchool && (
                 <div className="flex items-center justify-between bg-indigo-50/90 border border-indigo-200 rounded-xl px-3 py-1.5 text-xs">
@@ -1336,25 +1712,151 @@ export default function SubmitStallReportModal({
                 </div>
               )}
 
-              {/* Embedded Mini-Map Container */}
-              <div className="relative rounded-2xl overflow-hidden border-2 border-pink-200 h-52 bg-slate-100 shadow-inner">
+              {/* Embedded Mini-Map Container with 2D & 360° Street View Pinning */}
+              <div
+                className={`relative rounded-2xl overflow-hidden border-2 bg-slate-100 shadow-inner transition-all ${
+                  isMiniStreetView ? "h-64" : "h-52"
+                } ${
+                  fieldErrors.location ? "border-rose-400" : "border-pink-200"
+                }`}
+              >
                 <div ref={miniMapRef} className="w-full h-full" />
-                
-                {/* Floating Map Badges */}
-                <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none">
-                  <div className="bg-indigo-700/90 text-white backdrop-blur-xs px-2 py-0.5 rounded-md text-[10px] font-bold shadow-xs flex items-center gap-1">
-                    <span>🏫</span> School Center
-                  </div>
-                  <div className="bg-[#F43676]/90 text-white backdrop-blur-xs px-2 py-0.5 rounded-md text-[10px] font-bold shadow-xs flex items-center gap-1">
-                    <span>⭕</span> 50m Violation Zone
-                  </div>
+
+                {/* Floating 2D / Satellite / 360° View Mode Switcher */}
+                <div className="absolute top-2 right-2 z-30 bg-white/95 backdrop-blur-md p-0.5 rounded-xl shadow-md border border-pink-100 flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => switchMiniMapType("roadmap")}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                      !isMiniStreetView && miniMapType === "roadmap"
+                        ? "bg-gradient-to-r from-[#F43676] to-[#e02a60] text-white shadow-xs"
+                        : "text-gray-700 hover:bg-pink-50 hover:text-[#F43676]"
+                    }`}
+                  >
+                    🗺️ 2D
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMiniMapType("hybrid")}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                      !isMiniStreetView && miniMapType === "hybrid"
+                        ? "bg-gradient-to-r from-[#F43676] to-[#e02a60] text-white shadow-xs"
+                        : "text-gray-700 hover:bg-pink-50 hover:text-[#F43676]"
+                    }`}
+                  >
+                    🛰️ Sat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleMiniStreetView}
+                    disabled={svLoading}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer flex items-center gap-1 disabled:opacity-60 ${
+                      isMiniStreetView
+                        ? "bg-amber-600 text-white shadow-xs"
+                        : "text-gray-700 hover:bg-amber-50 hover:text-amber-600"
+                    }`}
+                  >
+                    {svLoading ? (
+                      <FaSpinner className="animate-spin text-[9px]" />
+                    ) : (
+                      <FaCamera className="text-[9px]" />
+                    )}
+                    <span>{svLoading ? "..." : "360°"}</span>
+                  </button>
                 </div>
 
-                <div className="absolute bottom-2 left-2 bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-lg text-[10px] font-bold text-gray-800 shadow-sm border border-pink-100 flex items-center gap-1">
-                  <span className="text-rose-500">📍</span>
-                  <span>Drag red marker to pinpoint food stall location</span>
-                </div>
+                {/* Floating 2D Map Badges */}
+                {!isMiniStreetView && (
+                  <>
+                    <div className="absolute top-2 left-2 flex flex-col gap-1 pointer-events-none">
+                      <div className="bg-indigo-700/90 text-white backdrop-blur-xs px-2 py-0.5 rounded-md text-[10px] font-bold shadow-xs flex items-center gap-1">
+                        <span>🏫</span> School Center
+                      </div>
+                      <div className="bg-[#F43676]/90 text-white backdrop-blur-xs px-2 py-0.5 rounded-md text-[10px] font-bold shadow-xs flex items-center gap-1">
+                        <span>⭕</span> 50m Violation Zone
+                      </div>
+                    </div>
+
+                    <div className="absolute bottom-2 left-2 bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-lg text-[10px] font-bold text-gray-800 shadow-sm border border-pink-100 flex items-center gap-1 pointer-events-none">
+                      <span className="text-rose-500">📍</span>
+                      <span>Drag red marker or switch to 360° to pinpoint stall</span>
+                    </div>
+                  </>
+                )}
+
+                {/* 360° Double-Click Dropped Pin & Pin Stall Here Popup */}
+                {isMiniStreetView && miniStreetViewPin && (
+                  <div
+                    className="absolute z-40 -translate-x-1/2 -translate-y-full pointer-events-auto select-none"
+                    style={{ left: miniStreetViewPin.x, top: miniStreetViewPin.y }}
+                  >
+                    <div className="bg-white/95 backdrop-blur-md px-2.5 py-2 rounded-xl border border-pink-200 shadow-xl min-w-[165px] text-xs space-y-1.5 mb-1">
+                      <div className="flex items-center justify-between gap-1 border-b border-gray-100 pb-1">
+                        <span className="font-extrabold text-gray-900 text-[10px] flex items-center gap-1">
+                          <span className="text-[#F43676]">📍</span>
+                          <span>Spotted Stall</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMiniStreetViewPin(null)}
+                          className="text-gray-400 hover:text-gray-700 p-0.5 cursor-pointer"
+                        >
+                          <FaTimes className="text-[9px]" />
+                        </button>
+                      </div>
+                      {miniStreetViewPin.distance !== null && (
+                        <div
+                          className={`text-[10px] font-bold ${
+                            miniStreetViewPin.isInside50m ? "text-rose-600" : "text-gray-600"
+                          }`}
+                        >
+                          {miniStreetViewPin.isInside50m
+                            ? `🚨 ${miniStreetViewPin.distance}m from School`
+                            : `${miniStreetViewPin.distance}m from School`}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyMiniStreetViewCoords(miniStreetViewPin.lat, miniStreetViewPin.lng)
+                        }
+                        className="w-full py-1 px-2.5 bg-gradient-to-r from-[#F43676] to-[#e02a60] text-white font-black text-[10px] rounded-lg shadow-xs cursor-pointer"
+                      >
+                        📍 Pin Stall Here
+                      </button>
+                    </div>
+                    <div className="flex flex-col items-center">
+                      <div className="w-6 h-6 rounded-full bg-[#F43676] text-white flex items-center justify-center text-[10px] shadow-md border-2 border-white animate-bounce">
+                        📍
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 360° Bottom Hint & Quick Pin Button */}
+                {isMiniStreetView && !miniStreetViewPin && (
+                  <div className="absolute bottom-2 left-2 right-2 z-30 flex items-center justify-between gap-2">
+                    <div className="bg-black/70 backdrop-blur-md text-white text-[10px] font-semibold px-2.5 py-1 rounded-full border border-white/20 shadow-md truncate">
+                      💡 Double-click any stall to drop pin
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handlePinCurrent360Spot}
+                      className="shrink-0 px-2.5 py-1 rounded-full bg-gradient-to-r from-[#F43676] to-[#e02a60] text-white text-[10px] font-bold shadow-md cursor-pointer hover:brightness-105"
+                    >
+                      📍 Pin This View
+                    </button>
+                  </div>
+                )}
               </div>
+              {svMessage && (
+                <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-semibold">
+                  {svMessage}
+                </p>
+              )}
+              {fieldErrors.location && (
+                <p className="text-[10px] text-rose-600 font-semibold">{fieldErrors.location}</p>
+              )}
 
               {/* Distance Meter Status */}
               {liveDistance !== null && (
@@ -1383,14 +1885,23 @@ export default function SubmitStallReportModal({
 
             {/* Evidence Photos Upload */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-gray-700 flex items-center gap-1">
-                <FaCamera className="text-[#F43676]" /> Evidence Photos (Max 5)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label className="block text-xs font-bold text-gray-700 flex items-center gap-1">
+                  <FaCamera className="text-[#F43676]" /> Evidence Photos (Max 5)
+                </label>
+                <span className="text-[10px] font-medium text-pink-600">
+                  You can add visiting / business card image also
+                </span>
+              </div>
               <div className="flex items-center gap-2">
                 <label className="flex-1 cursor-pointer">
                   <div className="flex items-center justify-center gap-2 text-xs p-2 border-2 border-dashed border-pink-200 rounded-xl text-gray-500 hover:border-[#F43676] hover:text-[#F43676] transition-colors bg-pink-50/20">
                     <FaCamera />
-                    <span>{imageFiles.length >= 5 ? "5/5 photos uploaded" : "Tap to add stall photos"}</span>
+                    <span>
+                      {imageFiles.length >= 5
+                        ? "5/5 photos uploaded"
+                        : "Tap to add stall or visiting card photos"}
+                    </span>
                   </div>
                   <input
                     type="file"
@@ -1464,6 +1975,13 @@ export default function SubmitStallReportModal({
                 <span className="text-gray-500 font-medium">Stall Name:</span>
                 <span className="font-bold text-gray-900">{shopName}</span>
               </div>
+
+              {ownerPhone.trim() && (
+                <div className="flex justify-between border-b border-pink-100 pb-2">
+                  <span className="text-gray-500 font-medium">Stall Owner Phone:</span>
+                  <span className="font-bold text-gray-900">{ownerPhone.trim()}</span>
+                </div>
+              )}
 
               <div className="flex justify-between border-b border-pink-100 pb-2">
                 <span className="text-gray-500 font-medium">Target School:</span>
