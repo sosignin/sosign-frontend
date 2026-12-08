@@ -22,6 +22,7 @@ import {
   FaEye,
   FaCrosshairs,
   FaCompass,
+  FaRedo,
 } from "react-icons/fa";
 
 import { useRouter } from "next/navigation";
@@ -432,6 +433,46 @@ export default function SchoolStallMapWidget({
     } else {
       mapInstanceRef.current.setTilt(0);
       mapInstanceRef.current.setHeading(0);
+    }
+  };
+
+  // Reset map view back to its initial starting position (Maharashtra overview)
+  const handleResetMapView = () => {
+    if (activeInfoWindowRef.current) {
+      activeInfoWindowRef.current.close();
+      activeInfoWindowRef.current = null;
+    }
+    setSearchedLocation(null);
+    setSearchQuery("");
+    setSelectedCity("");
+    setStatusFilter("all");
+    setStreetViewPin(null);
+    setIsStreetViewActive(false);
+    setIs3DView(false);
+    setMapStyle("street");
+
+    if (mapInstanceRef.current && window.google && window.google.maps) {
+      const sv = mapInstanceRef.current.getStreetView();
+      if (sv) sv.setVisible(false);
+
+      let startCenter = MAHARASHTRA_CENTER;
+      const sourceSchools = allDbSchools.length > 0 ? allDbSchools : schools;
+      if (sourceSchools.length > 0) {
+        const validCoords = sourceSchools
+          .map((s) => s.location?.coordinates)
+          .filter((c) => Array.isArray(c) && c.length === 2);
+        if (validCoords.length > 0) {
+          const avgLng = validCoords.reduce((acc, c) => acc + c[0], 0) / validCoords.length;
+          const avgLat = validCoords.reduce((acc, c) => acc + c[1], 0) / validCoords.length;
+          startCenter = [avgLat, avgLng];
+        }
+      }
+
+      mapInstanceRef.current.setMapTypeId(window.google.maps.MapTypeId.ROADMAP);
+      mapInstanceRef.current.setTilt(0);
+      mapInstanceRef.current.setHeading(0);
+      mapInstanceRef.current.setCenter({ lat: startCenter[0], lng: startCenter[1] });
+      mapInstanceRef.current.setZoom(7);
     }
   };
 
@@ -1250,7 +1291,7 @@ export default function SchoolStallMapWidget({
         <div className="absolute top-0 right-0 w-96 h-96 bg-white/10 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute -bottom-16 -left-16 w-80 h-80 bg-pink-300/20 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="relative z-10 max-w-2xl space-y-3.5">
+        <div className="relative z-10 max-w-3xl space-y-3.5">
           {/* Badge */}
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 text-white text-[11px] font-bold backdrop-blur-xs border border-white/30">
             <FaShieldAlt className="text-xs text-white" />
@@ -1285,6 +1326,15 @@ export default function SchoolStallMapWidget({
             >
               <FaSearch className="text-xs text-white" />
               <span>{activeMainTab === "complaints" ? "🗺️ View Interactive Map" : "🔍 Track Reported Stalls"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAddSchoolModalOpen(true)}
+              className="px-4 py-2.5 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs sm:text-sm border border-white/40 backdrop-blur-xs transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <FaSchool className="text-xs text-white" />
+              <span>+ Request Missing School</span>
             </button>
           </div>
         </div>
@@ -1364,18 +1414,6 @@ export default function SchoolStallMapWidget({
             }`}
           >
             <span>📋 My Reported Stalls</span>
-          </button>
-
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsAddSchoolModalOpen(true)}
-            className="px-3.5 py-2 rounded-xl border border-pink-200 hover:bg-pink-50 text-[#F43676] text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5"
-          >
-            <FaSchool className="text-[#F43676] text-xs" />
-            <span>+ Request Missing School</span>
           </button>
         </div>
       </div>
@@ -1521,7 +1559,7 @@ export default function SchoolStallMapWidget({
                 <button
                   type="button"
                   onClick={toggleStreetView}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer flex items-center gap-1 ${
                     isStreetViewActive
                       ? "bg-amber-600 text-white shadow-xs"
                       : "text-gray-700 hover:bg-amber-50 hover:text-amber-600"
@@ -1529,6 +1567,16 @@ export default function SchoolStallMapWidget({
                 >
                   <FaCamera className="text-xs" />
                   <span>360°</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetMapView}
+                  title="Reset map to starting view"
+                  className="px-2 py-1 rounded-lg text-[10px] font-black text-gray-700 hover:bg-gray-100 hover:text-[#F43676] transition-all cursor-pointer flex items-center gap-1 border-l border-pink-100 pl-2"
+                >
+                  <FaRedo className="text-[9px]" />
+                  <span>Reset</span>
                 </button>
               </div>
 

@@ -18,9 +18,12 @@ import {
   FaShieldAlt,
   FaInfoCircle,
   FaSearch,
+  FaRedo,
+  FaPlusCircle,
 } from "react-icons/fa";
 
 import { parseGoogleLocationString } from "../utils/parseGoogleLocation";
+import AddSchoolModal from "./AddSchoolModal";
 
 // 36 Districts of Maharashtra
 const MAHARASHTRA_DISTRICTS = [
@@ -89,6 +92,7 @@ export default function SubmitStallReportModal({
   const [svLoading, setSvLoading] = useState(false);
   const [svMessage, setSvMessage] = useState("");
   const [miniStreetViewPin, setMiniStreetViewPin] = useState(null);
+  const [showAddSchoolModal, setShowAddSchoolModal] = useState(false);
 
   const miniMapRef = useRef(null);
   const miniMapInstanceRef = useRef(null);
@@ -633,6 +637,36 @@ export default function SubmitStallReportModal({
     return () => clearTimeout(timer);
   }, [isOpen, step, mapApiLoaded, currentSchool?._id]);
 
+  // Reset mini-map & stall pin back to starting school center
+  const handleResetMiniMap = () => {
+    setSvMessage("");
+    setMiniStreetViewPin(null);
+    setMiniMapType("roadmap");
+    setIsMiniStreetView(false);
+
+    const schoolLat = currentSchool?.location?.coordinates?.[1];
+    const schoolLng = currentSchool?.location?.coordinates?.[0];
+    const resetLat = schoolLat || parseFloat(initialData?.latitude) || 19.076;
+    const resetLng = schoolLng || parseFloat(initialData?.longitude) || 72.8777;
+
+    setLatitude(String(resetLat));
+    setLongitude(String(resetLng));
+    setFieldErrors((prev) => ({ ...prev, location: "" }));
+
+    const map = miniMapInstanceRef.current;
+    if (map && window.google && window.google.maps) {
+      const sv = map.getStreetView();
+      if (sv) sv.setVisible(false);
+      const pos = new window.google.maps.LatLng(resetLat, resetLng);
+      map.setMapTypeId("roadmap");
+      map.setCenter(pos);
+      map.setZoom(18);
+      if (miniMarkerRef.current) {
+        miniMarkerRef.current.setPosition(pos);
+      }
+    }
+  };
+
   // Switch between 2D Road & Satellite inside the Step 2 Mini-Map
   const switchMiniMapType = (nextType) => {
     setMiniMapType(nextType);
@@ -995,6 +1029,7 @@ export default function SubmitStallReportModal({
     setIsSearchFocused(false);
     setCustomSchool(null);
     setStep1SchoolFilter("");
+    setShowAddSchoolModal(false);
     if (schoolMarkerRef.current) {
       schoolMarkerRef.current.setMap(null);
       schoolMarkerRef.current = null;
@@ -1025,7 +1060,10 @@ export default function SubmitStallReportModal({
       if (!selectedCity || !selectedCity.trim()) {
         nextFieldErrors.selectedCity = "Please select a District.";
       }
-      if (!selectedSchoolId && !customSchool) {
+      if (step1SchoolFilter.trim() && filteredStep1Schools.length === 0) {
+        nextFieldErrors.selectedSchoolId =
+          "Searched school was not found. Clear search to pick another school or click '+ Request Missing School'.";
+      } else if (!selectedSchoolId && !customSchool) {
         nextFieldErrors.selectedSchoolId =
           schools.length > 0
             ? "Please select the nearby Target School."
@@ -1183,6 +1221,23 @@ export default function SubmitStallReportModal({
   };
 
   if (!isOpen) return null;
+
+  if (showAddSchoolModal) {
+    return (
+      <AddSchoolModal
+        isOpen={true}
+        existingCities={cities}
+        initialData={{
+          city: selectedCity || "",
+          schoolName: step1SchoolFilter.trim() || "",
+        }}
+        onClose={() => setShowAddSchoolModal(false)}
+        onSuccess={() => {
+          setShowAddSchoolModal(false);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-[99999] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -1375,6 +1430,7 @@ export default function SubmitStallReportModal({
                   value={selectedCity}
                   onChange={(e) => {
                     setSelectedCity(e.target.value);
+                    setStep1SchoolFilter("");
                     setFieldErrors((prev) => ({ ...prev, selectedCity: "", selectedSchoolId: "" }));
                   }}
                   className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white font-medium text-gray-900 ${
@@ -1419,38 +1475,93 @@ export default function SubmitStallReportModal({
                 </span>
               </label>
               {schools.length === 0 ? (
-                <div className="p-3 bg-pink-50/50 border border-pink-100 rounded-xl text-xs text-gray-500 text-center">
-                  No registered schools found for {selectedCity}. You can still proceed with coordinates.
+                <div className="p-3.5 bg-pink-50/60 border border-pink-200 rounded-xl text-xs text-gray-600 text-center space-y-2">
+                  <p className="font-medium">
+                    No registered schools found for <strong>{selectedCity}</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSchoolModal(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#F43676] to-[#e02a60] hover:from-[#e02a60] text-white font-bold text-xs shadow-sm cursor-pointer transition-all"
+                  >
+                    <FaPlusCircle className="text-xs" />
+                    <span>+ Request Missing School</span>
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {schools.length > 5 && (
-                    <div className="relative">
-                      <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-pink-400 text-[11px] pointer-events-none" />
-                      <input
-                        type="text"
-                        value={step1SchoolFilter}
-                        onChange={(e) => setStep1SchoolFilter(e.target.value)}
-                        placeholder={`Quick search ${schools.length} schools in ${selectedCity}...`}
-                        className="w-full text-xs pl-8 pr-2.5 py-1.5 border border-pink-200 rounded-xl outline-none focus:border-[#F43676] bg-pink-50/40 text-gray-800 placeholder:text-gray-400"
-                      />
+                  <div className="relative">
+                    <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-pink-400 text-[11px] pointer-events-none" />
+                    <input
+                      type="text"
+                      value={step1SchoolFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStep1SchoolFilter(val);
+                        const q = val.toLowerCase().trim();
+                        if (q) {
+                          const matches = schools.filter(
+                            (s) =>
+                              s.name?.toLowerCase().includes(q) ||
+                              s.address?.toLowerCase().includes(q) ||
+                              s.city?.toLowerCase().includes(q)
+                          );
+                          if (
+                            matches.length > 0 &&
+                            !matches.some((m) => String(m._id) === String(selectedSchoolId))
+                          ) {
+                            handleSchoolChange(matches[0]._id);
+                          }
+                        }
+                      }}
+                      placeholder={`Search school in ${selectedCity}...`}
+                      className="w-full text-xs pl-8 pr-7 py-2 border border-pink-200 rounded-xl outline-none focus:border-[#F43676] focus:ring-2 focus:ring-pink-100 bg-pink-50/40 text-gray-800 placeholder:text-gray-400"
+                    />
+                    {step1SchoolFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setStep1SchoolFilter("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-[11px] cursor-pointer"
+                        title="Clear search"
+                      >
+                        <FaTimes />
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredStep1Schools.length === 0 ? (
+                    <div className="p-3.5 bg-pink-50/70 border border-pink-200 rounded-xl text-xs text-gray-700 text-center space-y-2">
+                      <p className="font-medium">
+                        No school found matching{" "}
+                        <strong className="text-gray-900">&quot;{step1SchoolFilter.trim()}&quot;</strong> in{" "}
+                        <strong>{selectedCity}</strong>.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddSchoolModal(true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#F43676] to-[#e02a60] hover:from-[#e02a60] text-white font-bold text-xs shadow-sm cursor-pointer transition-all"
+                      >
+                        <FaPlusCircle className="text-xs" />
+                        <span>+ Request Missing School</span>
+                      </button>
                     </div>
+                  ) : (
+                    <select
+                      value={selectedSchoolId}
+                      onChange={(e) => handleSchoolChange(e.target.value)}
+                      className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white font-medium text-gray-900 ${
+                        fieldErrors.selectedSchoolId
+                          ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
+                          : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
+                      }`}
+                    >
+                      {filteredStep1Schools.map((s) => (
+                        <option key={s._id} value={s._id}>
+                          {s.name} ({s.address || s.city})
+                        </option>
+                      ))}
+                    </select>
                   )}
-                  <select
-                    value={selectedSchoolId}
-                    onChange={(e) => handleSchoolChange(e.target.value)}
-                    className={`w-full text-xs p-2.5 border rounded-xl outline-none focus:ring-2 bg-white font-medium text-gray-900 ${
-                      fieldErrors.selectedSchoolId
-                        ? "border-rose-400 focus:ring-rose-200 focus:border-rose-500"
-                        : "border-gray-300 focus:ring-pink-200 focus:border-[#F43676]"
-                    }`}
-                  >
-                    {filteredStep1Schools.map((s) => (
-                      <option key={s._id} value={s._id}>
-                        {s.name} ({s.address || s.city})
-                      </option>
-                    ))}
-                  </select>
                 </div>
               )}
               {fieldErrors.selectedSchoolId && (
@@ -1762,6 +1873,15 @@ export default function SubmitStallReportModal({
                       <FaCamera className="text-[9px]" />
                     )}
                     <span>{svLoading ? "..." : "360°"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetMiniMap}
+                    title="Reset map to starting school position"
+                    className="px-2 py-1 rounded-lg text-[10px] font-black text-gray-700 hover:bg-gray-100 hover:text-[#F43676] transition-all cursor-pointer flex items-center gap-1 border-l border-pink-100 pl-2"
+                  >
+                    <FaRedo className="text-[9px]" />
+                    <span>Reset</span>
                   </button>
                 </div>
 
